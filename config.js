@@ -2,6 +2,6 @@
 // 填入 anon (public) key：改用 Supabase，需要登入
 // 絕對不要填 service_role key
 window.SUPABASE_CONFIG = {
-  url: 'https://YOUR-PROJECT.example.com',
-  anonKey: '',
+  url: 'https://yhdqsqnbjqznrjcpoeei.supabase.co',
+  anonKey: 'sb_publishable_rVeSI1olnmwCet3IIwgMOg_NInzHB0l',
 };
