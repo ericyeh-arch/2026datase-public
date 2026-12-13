@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>個人通訊錄</title>
+<style>
+  :root { --bg:#f4f6f5; --card:#fff; --text:#1c2321; --muted:#66706c; --line:#dde3e0; --accent:#1f6f55; --danger:#b3372f; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#141816; --card:#1d2320; --text:#e8ecea; --muted:#9aa5a0; --line:#323a36; --accent:#4cb391; --danger:#e8776f; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family:system-ui,"Microsoft JhengHei",sans-serif; line-height:1.6; }
+  main { max-width:860px; margin:0 auto; padding:24px 16px 80px; }
+  header { display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; }
+  h1 { margin:0; font-size:1.6rem; }
+  button, input, select, textarea { font:inherit; color:inherit; border:1px solid var(--line); border-radius:8px; background:var(--card); padding:7px 12px; }
+  button { cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button.danger { color:var(--danger); }
+  .actions { display:flex; flex-wrap:wrap; gap:8px; }
+  .toolbar { display:flex; flex-wrap:wrap; gap:8px; margin:16px 0; }
+  .toolbar input { flex:1; min-width:200px; }
+  #count { color:var(--muted); font-size:.9rem; margin:0 0 8px; }
+  ul { list-style:none; margin:0; padding:0; display:grid; gap:10px; }
+  li { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px 16px; display:flex; gap:12px; justify-content:space-between; flex-wrap:wrap; }
+  .info { min-width:0; flex:1; overflow-wrap:anywhere; }
+  .name { font-weight:700; font-size:1.1rem; }
+  .tag { font-size:.8rem; border:1px solid var(--accent); color:var(--accent); border-radius:99px; padding:0 8px; margin-left:8px; }
+  .meta { color:var(--muted); white-space:pre-line; }
+  .meta a { color:var(--accent); margin-right:14px; }
+  .empty { text-align:center; color:var(--muted); padding:40px 0; }
+  dialog { border:1px solid var(--line); border-radius:14px; background:var(--card); color:var(--text); width:min(440px,92vw); }
+  dialog::backdrop { background:rgba(0,0,0,.45); }
+  form label { display:block; margin-bottom:10px; }
+  form input, form textarea { display:block; width:100%; }
+  #toast { position:fixed; left:50%; bottom:20px; transform:translateX(-50%); background:var(--text); color:var(--bg); border-radius:10px; padding:8px 14px; display:flex; gap:12px; align-items:center; }
+  #toast[hidden] { display:none; }
+  #toast button { background:transparent; color:inherit; }
+  #login { max-width:360px; margin:40px auto; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <section id="login" hidden>
+    <h1>個人通訊錄</h1>
+    <form id="loginForm">
+      <label>Email<input name="email" type="email" required autocomplete="username"></label>
+      <label>密碼<input name="password" type="password" required autocomplete="current-password"></label>
+      <button class="primary">登入</button>
+      <p id="loginError" role="alert"></p>
+    </form>
+  </section>
+
+  <div id="app" hidden>
+  <header>
+    <h1>個人通訊錄</h1>
+    <div class="actions">
+      <button id="add" class="primary">＋ 新增聯絡人</button>
+      <button id="exportCsv">匯出 CSV</button>
+      <button id="exportJson">備份</button>
+      <button id="import">還原備份</button>
+      <input id="file" type="file" accept=".json" hidden>
+      <button id="logout" hidden>登出</button>
+    </div>
+  </header>
+
+  <div class="toolbar">
+    <input id="search" type="search" placeholder="搜尋姓名、電話、Email、備註…" aria-label="搜尋">
+    <select id="filter" aria-label="依分類篩選"></select>
+  </div>
+
+  <p id="count"></p>
+  <ul id="list"></ul>
+  </div>
+</main>
+
+<dialog id="dialog">
+  <form id="form" method="dialog">
+    <h2 id="formTitle">新增聯絡人</h2>
+    <label>姓名 *<input name="name" required maxlength="50"></label>
+    <label>電話<input name="phone" type="tel" maxlength="30"></label>
+    <label>Email<input name="email" type="email" maxlength="100"></label>
+    <label>分類<input name="group" list="groups" maxlength="20" placeholder="家人、朋友、同事…"></label>
+    <datalist id="groups"></datalist>
+    <label>地址<input name="address" maxlength="200"></label>
+    <label>備註<textarea name="note" rows="3" maxlength="500"></textarea></label>
+    <div class="actions">
+      <button class="primary" value="save">儲存</button>
+      <button type="button" id="cancel">取消</button>
+    </div>
+    <p id="formError" role="alert"></p>
+  </form>
+</dialog>
+
+<div id="toast" role="status" hidden><span></span><button type="button">復原</button></div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="config.js"></script>
+<script>
+const KEY = 'contacts.v1';
+const FIELDS = { name:'姓名', phone:'電話', email:'Email', group:'分類', address:'地址', note:'備註' };
+const $ = id => document.getElementById(id);
+const form = $('form');
+let contacts = [];
+let editingId = null;
+let sb = null;       // 有值代表使用 Supabase
+let userId = null;
+
+function clean(c) {
+  const out = { id: /^[0-9a-f-]{36}$/i.test(c.id) ? c.id : crypto.randomUUID() };
+  for (const k in FIELDS) out[k] = String(c[k] ?? '').trim();
+  return out;
+}
+function load() {
+  const raw = localStorage.getItem(KEY);
+  if (!raw) return [];
+  try { return JSON.parse(raw).map(clean); }
+  catch {
+    localStorage.setItem(KEY + '.broken', raw);   // 保留毀損的原始資料
+    return [];
+  }
+}
+function save() { localStorage.setItem(KEY, JSON.stringify(contacts)); }
+
+const toRow = ({ group, ...c }) => ({ ...c, group_name: group });
+const fromRow = r => clean({ ...r, group: r.group_name });
+
+async function fetchRemote() {
+  const rows = [];
+  for (let from = 0; ; from += 1000) {   // API 單次最多回傳 1000 筆
+    const { data, error } = await sb.from('contacts').select('*').order('id').range(from, from + 999);
+    if (error) throw error;
+    rows.push(...data);
+    if (data.length < 1000) return rows.map(fromRow);
+  }
+}
+
+// 雲端寫入成功後才更新畫面
+async function commit(next, { upserts = [], deletes = [] }) {
+  try {
+    if (sb && upserts.length) {
+      const { error } = await sb.from('contacts').upsert(upserts.map(toRow));
+      if (error) throw error;
+    }
+    if (sb && deletes.length) {
+      const { error } = await sb.from('contacts').delete().in('id', deletes);
+      if (error) throw error;
+    }
+  } catch (error) {
+    toast('儲存失敗：' + error.message);
+    return false;
+  }
+  contacts = next();
+  if (!sb) save();
+  render();
+  return true;
+}
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text) node.textContent = text;
+  return node;
+}
+
+function render() {
+  const groups = [...new Set(contacts.map(c => c.group).filter(Boolean))].sort();
+  const current = $('filter').value;
+  $('filter').replaceChildren(new Option('全部分類', ''), ...groups.map(g => new Option(g, g)));
+  $('filter').value = groups.includes(current) ? current : '';
+  $('groups').replaceChildren(...groups.map(g => new Option(g)));
+
+  const q = $('search').value.trim().toLowerCase();
+  const shown = contacts
+    .filter(c => !$('filter').value || c.group === $('filter').value)
+    .filter(c => Object.keys(FIELDS).some(k => c[k].toLowerCase().includes(q)))
+    .sort((a, b) => a.name.localeCompare(b.name, 'zh-Hant'));
+
+  $('count').textContent = `顯示 ${shown.length} / ${contacts.length} 位`;
+  $('list').replaceChildren(...shown.map(card));
+  if (!shown.length) $('list').append(el('li', 'empty info', contacts.length ? '找不到符合的聯絡人' : '還沒有聯絡人，按「新增聯絡人」開始'));
+}
+
+function card(c) {
+  const li = el('li');
+  const info = el('div', 'info');
+  const title = el('div');
+  title.append(el('span', 'name', c.name));
+  if (c.group) title.append(el('span', 'tag', c.group));
+  const links = el('div', 'meta');
+  for (const [value, scheme] of [[c.phone, 'tel:'], [c.email, 'mailto:']]) {
+    if (!value) continue;
+    const a = el('a', '', value);
+    a.href = scheme + value;
+    links.append(a);
+  }
+  info.append(title, links);
+  if (c.address) info.append(el('div', 'meta', c.address));
+  if (c.note) info.append(el('div', 'meta', c.note));
+
+  const actions = el('div', 'actions');
+  actions.style.alignSelf = 'start';
+  const edit = el('button', '', '編輯');
+  edit.onclick = () => openForm(c);
+  const del = el('button', 'danger', '刪除');
+  del.onclick = () => remove(c);
+  actions.append(edit, del);
+  li.append(info, actions);
+  return li;
+}
+
+function openForm(c) {
+  editingId = c?.id ?? null;
+  form.reset();
+  $('formError').textContent = '';
+  $('formTitle').textContent = c ? '編輯聯絡人' : '新增聯絡人';
+  if (c) for (const k in FIELDS) form.elements[k].value = c[k];
+  $('dialog').showModal();
+}
+
+form.onsubmit = async e => {
+  e.preventDefault();
+  const data = clean({ ...Object.fromEntries(new FormData(form)), id: editingId });
+  if (!data.name) { form.elements.name.value = ''; form.reportValidity(); return; }
+  const ok = await commit(() => [...contacts.filter(c => c.id !== data.id), data], { upserts: [data] });
+  if (ok) $('dialog').close();
+  else $('formError').textContent = '儲存失敗，請檢查網路或重新登入';
+};
+
+let toastTimer;
+function toast(message, undo) {
+  const box = $('toast');
+  box.querySelector('span').textContent = message;
+  const button = box.querySelector('button');
+  button.hidden = !undo;
+  button.onclick = () => { undo(); box.hidden = true; };
+  box.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => box.hidden = true, 6000);
+}
+
+async function remove(c) {
+  if (!await commit(() => contacts.filter(x => x.id !== c.id), { deletes: [c.id] })) return;
+  toast(`已刪除「${c.name}」`, () => commit(() => [...contacts, c], { upserts: [c] }));
+}
+
+function download(filename, text, type) {
+  const a = el('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+$('exportCsv').onclick = () => {
+  // 開頭為 = + - @ 的值加上 '，避免 Excel 當成公式執行
+  const cell = v => `"${(/^[=+\-@\t\r]/.test(v) ? "'" + v : v).replaceAll('"', '""')}"`;
+  const rows = [Object.values(FIELDS), ...contacts.map(c => Object.keys(FIELDS).map(k => c[k]))];
+  // BOM 讓 Excel 正確顯示中文
+  download('通訊錄.csv', '﻿' + rows.map(r => r.map(cell).join(',')).join('\r\n'), 'text/csv');
+};
+$('exportJson').onclick = () => download('通訊錄備份.json', JSON.stringify(contacts, null, 2), 'application/json');
+$('import').onclick = () => $('file').click();
+$('file').onchange = async e => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  try {
+    const data = JSON.parse(await file.text());
+    const incoming = [...new Map(data.map(clean).filter(c => c.name).map(c => [c.id, c])).values()];
+    const ids = new Set(incoming.map(c => c.id));
+    const replaced = contacts.filter(c => ids.has(c.id));   // 同一筆以備份檔為準
+    const added = incoming.filter(c => !replaced.some(r => r.id === c.id)).map(c => c.id);
+    const merged = () => [...contacts.filter(c => !ids.has(c.id)), ...incoming];
+    if (!await commit(merged, { upserts: incoming })) return;
+    toast(`已還原 ${incoming.length} 筆`, () => commit(
+      () => [...contacts.filter(c => !ids.has(c.id)), ...replaced],
+      { upserts: replaced, deletes: added }));
+  } catch {
+    toast('檔案格式不正確，沒有匯入任何資料');
+  }
+};
+
+$('add').onclick = () => openForm();
+$('cancel').onclick = () => $('dialog').close();
+$('search').oninput = render;
+$('filter').onchange = render;
+
+async function setUser(user) {
+  if ((user?.id ?? null) === userId && userId) return;   // 更新 token 時不重新載入
+  userId = user?.id ?? null;
+  contacts = [];
+  $('login').hidden = !!user;
+  $('app').hidden = !user;
+  $('dialog').close();
+  $('toast').hidden = true;
+  render();
+  if (!user) return;
+  try {
+    const rows = await fetchRemote();
+    if (userId === user.id) { contacts = rows; render(); }
+  } catch (error) {
+    toast('讀取失敗：' + error.message);
+  }
+}
+
+$('loginForm').onsubmit = async e => {
+  e.preventDefault();
+  $('loginError').textContent = '';
+  const { error } = await sb.auth.signInWithPassword(Object.fromEntries(new FormData(e.target)));
+  if (error) $('loginError').textContent = '登入失敗：' + error.message;
+  else e.target.reset();
+};
+$('logout').onclick = () => sb.auth.signOut();
+
+function isSecretKey(key) {
+  if (key.startsWith('sb_secret_')) return true;
+  try { return JSON.parse(atob(key.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).role === 'service_role'; }
+  catch { return false; }
+}
+
+function start() {
+  const { url, anonKey } = window.SUPABASE_CONFIG || {};
+  if (!anonKey) {
+    contacts = load();
+    $('app').hidden = false;
+    render();
+    return;
+  }
+  $('login').hidden = false;
+  if (isSecretKey(anonKey) || !window.supabase) {
+    $('loginForm').querySelector('button').disabled = true;
+    $('loginError').textContent = window.supabase
+      ? 'config.js 填到 service_role key 了，請改填 anon key，並更換已外流的金鑰'
+      : '無法載入 Supabase 程式庫，請檢查網路';
+    return;
+  }
+  sb = window.supabase.createClient(url, anonKey);
+  $('logout').hidden = false;
+  sb.auth.onAuthStateChange((_event, session) => setTimeout(() => setUser(session?.user ?? null)));
+}
+start();
+</script>
+</body>
+</html>
